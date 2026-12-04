@@ -1,6 +1,6 @@
 # The Vatican Table — Ministry of Finance
 
-Stages 1 and 2: public pages, nickname/password authentication, pending citizen profiles, account approvals and one-time starting balances of 100 fictional Tables. No real money. Transfers, full permission management, treasury and reports are not implemented yet.
+Stages 1–3: public pages, nickname/password authentication, pending citizen profiles, account approvals and one-time starting balances of 100 fictional Tables. No real money. Citizen transfers and recent transaction history are implemented in Stage 3. Full permission management, treasury and reports are not implemented yet.
 
 ## Preview
 Use GitHub Settings → Pages → Deploy from a branch → main → / (root). The public site works without a backend; registration and login require configuration.
@@ -21,6 +21,15 @@ Use GitHub Settings → Pages → Deploy from a branch → main → / (root). Th
    Verify exactly one intended row changed. The database trigger issues 100 Tables on first approval, including this bootstrap. Refresh the dashboard. Never expose bootstrap SQL as an admin button.
 6. Register a separate test citizen in a different browser profile. Sign in as the official, approve the citizen, then refresh the citizen dashboard and verify T 100. Repeating an approval must not issue any more Tables. Check rejected accounts and confirm ordinary citizens cannot access pending applications, approve anyone, read other profiles or change balances or roles. The approvals screen is limited to approved Heads of Finance and Presidents until delegated permissions are implemented.
 
+## Stage 3 upgrade and testing
+Run the complete `supabase-stage3.sql` file once in SQL Editor after stages 1 and 2. Existing accounts and balances are retained. Refresh the website after the new GitHub Pages deployment.
+- Use two approved fictional test accounts, each initially holding 100 Tables. Send 25 from one to the other. Expected balances: 75 and 125. Both histories should show the transfer.
+- Verify that transfers above the sender's balance, zero/negative amounts, self-transfers, and transfers to unapproved accounts are rejected.
+- Verify concurrent transfers cannot overspend and replaying a request ID does not debit twice.
+- Verify ordinary users can only retrieve their own history; pending accounts cannot transfer. Frozen accounts can read history but cannot transfer.
+- Transfers use whole Tables, with a maximum of 1 billion Tables per transfer. History displays the newest 100 records. Retry an unconfirmed transfer using the same nickname and amount in the same browser tab; the request ID is retained in session storage. Do not close the tab until the outcome is confirmed.
+- The new SQL and browser flows require live testing; JavaScript syntax was checked.
+
 ## Security and limitations
 Database row-level security restricts profiles and finance events to their owners. All profile mutations are blocked for ordinary authenticated clients. Approval RPCs validate the caller and target server-side. Initial grants and decisions are atomic, and a unique event index prevents duplicate starter grants. No user-facing balance editing is implemented. An official can view pending nicknames and application dates via a restricted RPC (first 200 applications).
 
@@ -34,4 +43,4 @@ The synthetic email approach requires email confirmation off, has no email-based
 5. Treasury and budgets
 6. Statistics, audit logs and security testing
 
-The project is not deployed or connected by these commits alone. JavaScript syntax was checked for stage 2; database migrations and browser flows still need live testing.
+New migrations must be applied manually and each new browser flow tested before inviting classmates.
