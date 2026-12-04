@@ -3,7 +3,8 @@ const $ = id => document.getElementById(id);
 const config = window.VATICAN_CONFIG || {};
 const ready = Boolean(window.supabase && /^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(config.url || '') && config.publishableKey);
 const db = ready ? window.supabase.createClient(config.url, config.publishableKey) : null;
-let signedIn = false, currentView = 'home', revision = 0, applicationRevision = 0;
+let signedIn = false, currentView = 'home', revision = 0, applicationRevision = 0, historyRevision = 0;
+let pendingTransfer=null, activeUser=null, sending=false;
 const views = [...document.querySelectorAll('[data-view]')];
 function show(page) {
   if (!views.some(v => v.id === page)) page = 'home';
@@ -31,6 +32,16 @@ function clearProfile() {
   $('account-state').textContent='—';
   $('account-role').textContent='Role: —';
   $('admin').hidden=true;
+  $('banking').hidden=true;
+  $('transfer-card').hidden=true;
+  $('history-list').replaceChildren();
+  $('history-status').textContent='';
+  historyRevision++;
+  $('transfer-confirm').close();
+  activeUser=null;
+  pendingTransfer=null;
+  $('transfer-form').reset();
+  feedback($('transfer-form'),'');
   $('approvals').hidden=true;
   $('balance').textContent='—';
   $('balance-description').textContent='Available after approval.';
@@ -67,15 +78,83 @@ async function syncSession(session, navigate=false) {
   $('account-role').textContent='Role: '+(roles[profile.role]||'Citizen');
   $('profile-status').textContent=({pending:'Your application is awaiting approval. Banking is unavailable.',approved:'Your account is approved. Your starting balance has been issued.',frozen:'Your account is frozen. Contact a finance official.',rejected:'Your application has not been approved.'})[profile.status]||'Account access unavailable.';
   $('admin').hidden=!(profile.status==='approved'&&['head_of_finance','president','finance_official'].includes(profile.role));
+  activeUser=userData.user.id;
   if(profile.status==='approved'||profile.status==='frozen') {
     $('balance').textContent='T '+String(profile.balance);
     $('balance-description').textContent=profile.status==='frozen'?'Frozen — unavailable for spending.':'Fictional Tables. No real monetary value.';
+    $('banking').hidden=false;
+    $('transfer-card').hidden=profile.status!=='approved';
+    await loadHistory();
+    if(token!==revision)return;
   }
   if(profile.status==='approved'&&['head_of_finance','president'].includes(profile.role)) {
     $('approvals').hidden=false;
     await loadApplications();
   }
 }
+async function loadHistory(){
+  if(!db||$('banking').hidden)return;
+  const token=++historyRevision,list=$('history-list'),status=$('history-status');
+  status.textContent='Loading history…';list.replaceChildren();
+  try{
+    const {data,error}=await db.rpc('my_table_history');
+    if(token!==historyRevision)return;
+    if(error)throw error;
+    status.textContent=data.length?'':'No transactions yet.';
+    for(const item of data){
+      const entry=document.createElement('div');entry.style.cssText='border-top:1px solid var(--line);padding:12px 0;display:flex;justify-content:space-between;gap:10px';
+      const description=document.createElement('div'), name=document.createElement('strong'), date=document.createElement('small'),amount=document.createElement('strong');
+      name.textContent=(item.direction==='grant'?'Starting grant · ':item.direction==='sent'?'Sent to ':'Received from ')+item.counterparty;
+      date.textContent=new Date(item.occurred_at).toLocaleString();date.className='muted';date.style.display='block';
+      amount.textContent=(item.direction==='sent'?'−':'+')+'T '+String(item.amount);amount.style.whiteSpace='nowrap';amount.style.color=item.direction==='sent'?'var(--ink)':'#176b49';
+      description.append(name,date);entry.append(description,amount);list.append(entry);
+    }
+  }catch{if(token===historyRevision)status.textContent='History unavailable. Check that the Stage 3 database migration was run.';}
+}
+$('reload-history').addEventListener('click',loadHistory);
+$('transfer-form').addEventListener('submit',ev=>{
+  ev.preventDefault();const form=ev.currentTarget;if(!activeUser||$('transfer-card').hidden||sending)return;
+  const fields=new FormData(form),recipient=String(fields.get('recipient')).trim().toLowerCase(),amount=Number(fields.get('amount'));
+  if(!/^[a-z0-9_]{3,24}$/.test(recipient)||!Number.isSafeInteger(amount)||amount<1||amount>1000000000){feedback(form,'Enter a valid nickname and whole number of Tables.',true);return;}
+  // Reuse the same request identifier after an uncertain network response.
+  const key='vatican-transfer:'+activeUser;
+  let previous=null;
+  try{previous=JSON.parse(sessionStorage.getItem(key)||'null');}catch{}
+  if(previous&&(previous.recipient!==recipient||previous.amount!==amount)){
+    feedback(form,'A previous transfer has an unconfirmed result. Retry that exact recipient and amount before starting another transfer.',true);return;
+  }
+  if(previous&&typeof previous.id!=='string'){feedback(form,'Transfer retry data is invalid. Contact the site operator.',true);return;}
+  pendingTransfer={recipient,amount,id:previous?.id||crypto.randomUUID(),user:activeUser,key};
+  $('transfer-summary').textContent='Send T '+amount+' to '+recipient+'?';
+  $('transfer-confirm').showModal();
+});
+$('cancel-send').addEventListener('click',()=>{if(!sending){pendingTransfer=null;$('transfer-confirm').close();}});
+$('confirm-send').addEventListener('click',async()=>{
+  if(sending||!pendingTransfer||pendingTransfer.user!==activeUser)return;
+  const transfer=pendingTransfer,form=$('transfer-form'),token=revision;
+  try{sessionStorage.setItem(transfer.key,JSON.stringify({recipient:transfer.recipient,amount:transfer.amount,id:transfer.id}));}
+  catch{feedback(form,'Browser storage is unavailable. Transfer was not sent.',true);$('transfer-confirm').close();return;}
+  sending=true;$('confirm-send').disabled=true;$('cancel-send').disabled=true;
+  try{
+    const {data,error,status}=await db.rpc('send_tables',{recipient_name:transfer.recipient,transfer_amount:transfer.amount,client_request_id:transfer.id});
+    if(error){
+      // Only an explicit database rejection confirms that no transfer was committed.
+      const rejected=['Invalid transfer','Invalid recipient','Both accounts must be approved','Insufficient Tables','Not authorized','Request already used'].includes(error.message);
+      if(rejected)sessionStorage.removeItem(transfer.key);
+      if(token===revision)feedback(form,rejected?error.message:'Transfer outcome unconfirmed. Check history and retry the same nickname and amount.',true);
+      return;
+    }
+    if(!data)throw Error('Missing confirmation');
+    sessionStorage.removeItem(transfer.key);
+    if(token!==revision)return;
+    const {data:sessionData}=await db.auth.getSession();
+    if(token!==revision)return;
+    await syncSession(sessionData.session,true);
+    if(activeUser===transfer.user)feedback(form,'Successfully sent T '+transfer.amount+' to '+transfer.recipient+'.');
+  }catch{if(activeUser===transfer.user)feedback(form,'Transfer outcome unconfirmed. Check history and retry the same nickname and amount.',true);}
+  finally{sending=false;$('confirm-send').disabled=false;$('cancel-send').disabled=false;pendingTransfer=null;$('transfer-confirm').close();}
+});
+$('transfer-confirm').addEventListener('cancel',ev=>{if(sending)ev.preventDefault();else pendingTransfer=null;});
 async function loadApplications() {
   if(!db||$('approvals').hidden)return;
   const token=++applicationRevision;
