@@ -218,8 +218,8 @@ function setOptions(select,values,labels){
 }
 function updateGovernmentFields(){
   const action=$('government-action').value,money=['issue','remove'].includes(action);
-  $('government-amount-wrap').hidden=!money;$('government-amount').required=money;
-  $('government-role-wrap').hidden=action!=='set_role';$('government-role').required=action==='set_role';
+  $('government-amount-wrap').hidden=!money;$('government-amount').required=money;$('government-amount').disabled=!money;
+  $('government-role-wrap').hidden=action!=='set_role';$('government-role').required=action==='set_role';$('government-role').disabled=action!=='set_role';
 }
 function openGovernmentDialog(row){
   if(!seniorAccess()||governmentBusy)return;
