@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const config = window.VATICAN_CONFIG || {};
 const ready = Boolean(window.supabase && /^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(config.url || '') && config.publishableKey);
 const db = ready ? window.supabase.createClient(config.url, config.publishableKey) : null;
-let signedIn = false, currentView = 'home', revision = 0;
+let signedIn = false, currentView = 'home', revision = 0, applicationRevision = 0;
 const views = [...document.querySelectorAll('[data-view]')];
 function show(page) {
   if (!views.some(v => v.id === page)) page = 'home';
@@ -31,6 +31,12 @@ function clearProfile() {
   $('account-state').textContent='—';
   $('account-role').textContent='Role: —';
   $('admin').hidden=true;
+  $('approvals').hidden=true;
+  $('balance').textContent='—';
+  $('balance-description').textContent='Available after approval.';
+  $('application-list').replaceChildren();
+  $('application-status').textContent='';
+  applicationRevision++;
   $('profile-status').textContent='Loading your account…';
 }
 function navigation() {
@@ -49,7 +55,7 @@ async function syncSession(session, navigate=false) {
     $('profile-status').textContent='Session verification failed. Please sign out and sign in again.';
     return;
   }
-  const {data:profile,error}=await db.from('profiles').select('username,role,status').eq('id',userData.user.id).maybeSingle();
+  const {data:profile,error}=await db.from('profiles').select('username,role,status,balance').eq('id',userData.user.id).maybeSingle();
   if(token!==revision) return;
   if(error || !profile) {
     $('profile-status').textContent='Your profile could not be loaded. Please try refreshing.';
@@ -59,9 +65,57 @@ async function syncSession(session, navigate=false) {
   $('welcome').textContent='Welcome, '+profile.username;
   $('account-state').textContent=profile.status==='approved'?'Approved':profile.status==='frozen'?'Frozen':profile.status==='rejected'?'Rejected':'Pending';
   $('account-role').textContent='Role: '+(roles[profile.role]||'Citizen');
-  $('profile-status').textContent=({pending:'Your application is awaiting approval. Banking is unavailable.',approved:'Your account is approved. Banking features will be added in later stages.',frozen:'Your account is frozen. Contact a finance official.',rejected:'Your application has not been approved.'})[profile.status]||'Account access unavailable.';
+  $('profile-status').textContent=({pending:'Your application is awaiting approval. Banking is unavailable.',approved:'Your account is approved. Your starting balance has been issued.',frozen:'Your account is frozen. Contact a finance official.',rejected:'Your application has not been approved.'})[profile.status]||'Account access unavailable.';
   $('admin').hidden=!(profile.status==='approved'&&['head_of_finance','president','finance_official'].includes(profile.role));
+  if(profile.status==='approved'||profile.status==='frozen') {
+    $('balance').textContent='T '+String(profile.balance);
+    $('balance-description').textContent=profile.status==='frozen'?'Frozen — unavailable for spending.':'Fictional Tables. No real monetary value.';
+  }
+  if(profile.status==='approved'&&['head_of_finance','president'].includes(profile.role)) {
+    $('approvals').hidden=false;
+    await loadApplications();
+  }
 }
+async function loadApplications() {
+  if(!db||$('approvals').hidden)return;
+  const token=++applicationRevision;
+  const list=$('application-list'), status=$('application-status');
+  list.replaceChildren();status.textContent='Loading applications…';
+  try {
+    const {data,error}=await db.rpc('list_vatican_pending');
+    if(token!==applicationRevision)return;
+    if(error)throw error;
+    status.textContent=data.length?data.length+' pending application(s)':'No pending applications.';
+    for(const row of data) {
+      const card=document.createElement('article');card.className='card';
+      const name=document.createElement('h3');name.textContent=row.username;
+      const date=document.createElement('p');date.textContent='Applied '+new Date(row.created_at).toLocaleDateString();
+      const controls=document.createElement('div');controls.className='actions';
+      for(const decision of ['approve','reject']){
+        const button=document.createElement('button');button.type='button';button.className=decision==='reject'?'secondary':'';
+        button.textContent=decision==='approve'?'Approve + 100 T':'Reject';
+        button.addEventListener('click',async()=>{
+          if(!confirm((decision==='approve'?'Approve and grant 100 Tables to ':'Reject application from ')+row.username+'?'))return;
+          controls.querySelectorAll('button').forEach(b=>b.disabled=true);
+          status.textContent='Saving decision…';
+          try {
+            const {error}=await db.rpc('decide_vatican_application',{target_id:row.id,decision});
+            if(token!==applicationRevision)return;
+            if(error)throw error;
+            await loadApplications();
+          } catch {
+            if(token!==applicationRevision)return;
+            status.textContent='Could not save the decision. Refresh to check current application status.';
+            controls.querySelectorAll('button').forEach(b=>b.disabled=false);
+          }
+        });
+        controls.append(button);
+      }
+      card.append(name,date,controls);list.append(card);
+    }
+  }catch{if(token===applicationRevision)status.textContent='Applications unavailable. Check database setup and permissions.';}
+}
+$('reload-applications').addEventListener('click',loadApplications);
 function bindAuth(id,register) {
   const form=$(id);
   form.addEventListener('submit',async ev=>{
