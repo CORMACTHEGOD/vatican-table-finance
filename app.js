@@ -5,6 +5,7 @@ const ready = Boolean(window.supabase && /^https:\/\/[a-z0-9-]+\.supabase\.co\/?
 const db = ready ? window.supabase.createClient(config.url, config.publishableKey) : null;
 let signedIn = false, currentView = 'home', revision = 0, applicationRevision = 0, historyRevision = 0;
 let pendingTransfer=null, activeUser=null, sending=false;
+let treasuryRevision=0, treasuryBusy=false, treasuryReady=false;
 let activeRole=null, governmentTarget=null, governmentBusy=false, governmentRevision=0, auditRevision=0;
 const views = [...document.querySelectorAll('[data-view]')];
 function show(page) {
@@ -33,6 +34,11 @@ function clearProfile() {
   $('account-state').textContent='—';
   $('account-role').textContent='Role: —';
   $('admin').hidden=true;
+  $('treasury-tools').hidden=true;treasuryReady=false;treasuryRevision++;
+  $('treasury-form').reset();feedback($('treasury-form'),'');
+  $('treasury-submit').disabled=true;
+  $('treasury-balance').textContent='—';$('treasury-status').textContent='';
+  $('department-list').replaceChildren();$('treasury-history').replaceChildren();$('treasury-department').replaceChildren();
   $('government-tools').hidden=true;
   $('government-dialog').close();
   $('government-form').reset();
@@ -81,7 +87,7 @@ async function syncSession(session, navigate=false) {
     $('profile-status').textContent='Your profile could not be loaded. Please try refreshing.';
     return;
   }
-  const roles={citizen:'Citizen',head_of_finance:'Head of Finance',president:'President',finance_official:'Finance Official'};
+  const roles={citizen:'Citizen',head_of_finance:'Head of Finance',president:'Head of State',finance_official:'Finance Official'};
   $('welcome').textContent='Welcome, '+profile.username;
   $('account-state').textContent=profile.status==='approved'?'Approved':profile.status==='frozen'?'Frozen':profile.status==='rejected'?'Rejected':'Pending';
   $('account-role').textContent='Role: '+(roles[profile.role]||'Citizen');
@@ -100,7 +106,9 @@ async function syncSession(session, navigate=false) {
   if(profile.status==='approved'&&['head_of_finance','president'].includes(profile.role)) {
     $('approvals').hidden=false;
     $('government-tools').hidden=false;
-    await Promise.all([loadApplications(),loadGovernmentAccounts(),loadGovernmentAudit()]);
+    $('treasury-tools').hidden=false;
+    updateTreasuryFields();
+    await Promise.all([loadApplications(),loadGovernmentAccounts(),loadGovernmentAudit(),loadTreasury()]);
   }
 }
 async function loadHistory(){
@@ -167,7 +175,7 @@ $('confirm-send').addEventListener('click',async()=>{
 });
 $('transfer-confirm').addEventListener('cancel',ev=>{if(sending)ev.preventDefault();else pendingTransfer=null;});
 const governmentLabels={issue:'Issue new Tables',remove:'Remove Tables',freeze:'Freeze account',unfreeze:'Unfreeze account',set_role:'Change role'};
-const roleLabels={citizen:'Citizen',finance_official:'Finance Official',president:'President',head_of_finance:'Head of Finance'};
+const roleLabels={citizen:'Citizen',finance_official:'Finance Official',president:'Head of State',head_of_finance:'Head of Finance'};
 function seniorAccess(){return activeUser&&['head_of_finance','president'].includes(activeRole)&&!$('government-tools').hidden;}
 async function loadGovernmentAccounts(){
   if(!seniorAccess())return;
@@ -274,6 +282,85 @@ $('government-form').addEventListener('submit',async ev=>{
     if(activeUser===actor)$('citizen-status').textContent='Action saved successfully. See the government log.';
   }catch{if(activeUser===actor)feedback(form,'Action outcome unconfirmed. Check the log and retry the identical action.',true);}
   finally{governmentBusy=false;controls.forEach(b=>b.disabled=false);}
+});
+const treasuryLabels={issue:'Issue Tables into treasury',remove:'Remove Tables from treasury',create_department:'Create department',allocate:'Allocate funds',return:'Return unused funds',pay_treasury:'Treasury payment',pay_department:'Department payment'};
+function updateTreasuryFields(){
+  const action=$('treasury-action').value;
+  for(const [name,visible] of [['name',action==='create_department'],['department',['allocate','return','pay_department'].includes(action)],['recipient',['pay_treasury','pay_department'].includes(action)],['amount',action!=='create_department']]){
+    $('treasury-'+name+'-wrap').hidden=!visible;
+    $('treasury-'+name).required=visible;$('treasury-'+name).disabled=!visible;
+  }
+  $('treasury-submit').disabled=!treasuryReady||treasuryBusy||(!$('treasury-department-wrap').hidden&&!$('treasury-department').value);
+}
+async function loadTreasury(){
+  if(!seniorAccess()||$('treasury-tools').hidden)return;
+  const token=++treasuryRevision,status=$('treasury-status'),list=$('department-list'),history=$('treasury-history'),select=$('treasury-department'),selected=select.value;
+  treasuryReady=false;updateTreasuryFields();status.textContent='Loading treasury…';
+  try{
+    const {data,error}=await db.rpc('treasury_snapshot');
+    if(token!==treasuryRevision)return;
+    if(error||!data)throw Error('Unavailable');
+    $('treasury-balance').textContent='T '+String(data.balance);
+    list.replaceChildren();history.replaceChildren();select.replaceChildren();
+    for(const d of data.departments){
+      const option=document.createElement('option');option.value=d.id;option.textContent=d.name;select.append(option);
+      const card=document.createElement('article');card.className='card';
+      const name=document.createElement('h3');name.textContent=d.name;
+      const available=document.createElement('strong');available.textContent='T '+d.balance+' remaining';
+      const detail=document.createElement('p');detail.textContent='Allocated: T '+d.allocated+' · Spent: T '+d.spent+' · Returned: T '+d.returned;
+      card.append(name,available,detail);list.append(card);
+    }
+    if([...select.options].some(o=>o.value===selected))select.value=selected;
+    status.textContent=data.departments.length?data.departments.length+' department(s)':'No departments yet. Create one using the form.';
+    for(const item of data.history){
+      const entry=document.createElement('article');entry.style.cssText='border-top:1px solid var(--line);padding:12px 0';
+      const title=document.createElement('strong');title.textContent=(treasuryLabels[item.action]||item.action)+(item.department?' · '+item.department:'')+(item.recipient?' · '+item.recipient:'')+(item.payload.amount===null?'':' · T '+item.payload.amount);
+      const reason=document.createElement('p');reason.style.margin='4px 0';reason.textContent='Reason: '+item.payload.reason;
+      const date=document.createElement('small');date.className='muted';date.textContent='By '+item.actor+' · '+new Date(item.created_at).toLocaleString();
+      entry.append(title,reason,date);history.append(entry);
+    }
+    if(!data.history.length)history.textContent='No treasury activity yet.';
+    treasuryReady=true;updateTreasuryFields();
+  }catch{if(token===treasuryRevision){status.textContent='Treasury unavailable. Run Stage 5 SQL in Supabase.';treasuryReady=false;updateTreasuryFields();}}
+}
+$('treasury-action').addEventListener('change',updateTreasuryFields);
+$('treasury-department').addEventListener('change',updateTreasuryFields);
+$('reload-treasury').addEventListener('click',loadTreasury);
+$('treasury-form').addEventListener('submit',async ev=>{
+  ev.preventDefault();if(!seniorAccess()||!treasuryReady||treasuryBusy)return;
+  const form=ev.currentTarget,actor=activeUser,action=$('treasury-action').value;
+  const amount=action==='create_department'?null:Number($('treasury-amount').value);
+  const department=['allocate','return','pay_department'].includes(action)?$('treasury-department').value:null;
+  const name=action==='create_department'?$('treasury-name').value.trim():null;
+  const recipient=['pay_treasury','pay_department'].includes(action)?$('treasury-recipient').value.trim().toLowerCase():null;
+  const reason=$('treasury-reason').value.trim();
+  if((amount!==null&&(!Number.isSafeInteger(amount)||amount<1||amount>1000000000))||(name!==null&&!/^[A-Za-z0-9][A-Za-z0-9 &-]{2,59}$/.test(name))||(recipient!==null&&!/^[a-z0-9_]{3,24}$/.test(recipient))||reason.length<3||reason.length>200){feedback(form,'Check amount, name, nickname and reason.',true);return;}
+  const payload={action_name:action,table_amount:amount,department_key:department,department_name:name,recipient_name:recipient,action_reason:reason};
+  const key='vatican-treasury:'+actor;
+  let previous=null;try{previous=JSON.parse(sessionStorage.getItem(key)||'null');}catch{}
+  if(previous&&JSON.stringify(previous.payload)!==JSON.stringify(payload)){feedback(form,'An earlier action is unconfirmed. Retry the exact same action and reason in this tab.',true);return;}
+  const request=previous?.id||crypto.randomUUID();
+  if(!confirm(treasuryLabels[action]+(amount===null?'':' · T '+amount)+(name?' · '+name:'')+(department?' · '+$('treasury-department').selectedOptions[0]?.textContent:'')+(recipient?' · '+recipient:'')+'?'))return;
+  try{sessionStorage.setItem(key,JSON.stringify({id:request,payload}));}catch{feedback(form,'Browser storage unavailable. No action sent.',true);return;}
+  treasuryBusy=true;updateTreasuryFields();feedback(form,'Saving action…');
+  try{
+    const {data,error}=await db.rpc('treasury_action',{...payload,client_request_id:request});
+    if(error){
+      const rejected=['Not authorized','Invalid action','Invalid department name','Invalid amount','Invalid recipient','Request already used','Balance limit exceeded','Department unavailable','Department limit reached','Department already exists','Insufficient treasury funds','Insufficient department funds'].includes(error.message);
+      if(rejected)sessionStorage.removeItem(key);
+      if(activeUser===actor)feedback(form,rejected?error.message:'Outcome unconfirmed. Check history and retry the identical action.',true);
+      return;
+    }
+    if(!data)throw Error('Missing confirmation');
+    sessionStorage.removeItem(key);
+    if(activeUser!==actor)return;
+    form.reset();updateTreasuryFields();
+    const {data:sessionData}=await db.auth.getSession();
+    if(activeUser!==actor)return;
+    await syncSession(sessionData.session,true);
+    if(activeUser===actor)feedback(form,'Treasury action saved.');
+  }catch{if(activeUser===actor)feedback(form,'Outcome unconfirmed. Check history and retry the identical action.',true);}
+  finally{treasuryBusy=false;updateTreasuryFields();}
 });
 async function loadApplications() {
   if(!db||$('approvals').hidden)return;
