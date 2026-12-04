@@ -1,6 +1,6 @@
 # The Vatican Table — Ministry of Finance
 
-Stages 1–4: public pages, nickname/password authentication, pending citizen profiles, account approvals and one-time starting balances of 100 fictional Tables. No real money. Citizen transfers and recent transaction history are implemented in Stage 3. Stage 4 adds senior-official currency issuance/removal, freezing, role assignment and government action logs. Treasury, delegated permissions and reports are not implemented yet.
+Stages 1–5: public pages, nickname/password authentication, pending citizen profiles, account approvals and one-time starting balances of 100 fictional Tables. No real money. Citizen transfers and recent transaction history are implemented in Stage 3. Stage 4 adds senior-official currency issuance/removal, freezing, role assignment and government action logs. Stage 5 adds national treasury balances, department budgets and logged payouts. Delegated permissions and reports are not implemented yet.
 
 ## Preview
 Use GitHub Settings → Pages → Deploy from a branch → main → / (root). The public site works without a backend; registration and login require configuration.
@@ -19,7 +19,7 @@ Use GitHub Settings → Pages → Deploy from a branch → main → / (root). Th
    ```
 
    Verify exactly one intended row changed. The database trigger issues 100 Tables on first approval, including this bootstrap. Refresh the dashboard. Never expose bootstrap SQL as an admin button.
-6. Register a separate test citizen in a different browser profile. Sign in as the official, approve the citizen, then refresh the citizen dashboard and verify T 100. Repeating an approval must not issue any more Tables. Check rejected accounts and confirm ordinary citizens cannot access pending applications, approve anyone, read other profiles or change balances or roles. The approvals screen is limited to approved Heads of Finance and Presidents until delegated permissions are implemented.
+6. Register a separate test citizen in a different browser profile. Sign in as the official, approve the citizen, then refresh the citizen dashboard and verify T 100. Repeating an approval must not issue any more Tables. Check rejected accounts and confirm ordinary citizens cannot access pending applications, approve anyone, read other profiles or change balances or roles. The approvals screen is limited to approved Heads of Finance and Heads of State until delegated permissions are implemented.
 
 ## Stage 3 upgrade and testing
 Run the complete `supabase-stage3.sql` file once in SQL Editor after stages 1 and 2. Existing accounts and balances are retained. Refresh the website after the new GitHub Pages deployment.
@@ -32,14 +32,23 @@ Run the complete `supabase-stage3.sql` file once in SQL Editor after stages 1 an
 
 ## Stage 4 upgrade and testing
 Run the complete `supabase-stage4.sql` once after Stage 3. Existing accounts, balances and transfers are retained. Refresh the website after GitHub Pages deploys.
-- As an approved Head of Finance or President, use Finance administration → Citizen management. Search for a fictional test nickname and click Manage account.
+- As an approved Head of Finance or Head of State, use Finance administration → Citizen management. Search for a fictional test nickname and click Manage account.
 - Issue 20 Tables and remove 5, checking balances and the citizen's history. Every change requires a reason and appears in the private government action log. Senior officials can adjust their own balances too, with the same audit trail.
 - Freeze a test citizen and verify neither outgoing nor incoming transfers work. Unfreeze them and verify their starting 100 Tables is not granted again.
-- The Head of Finance can assign President, Finance Official or Citizen to other approved accounts except another Head of Finance. Presidents may assign Finance Official or Citizen to non-senior accounts. Neither can alter their own role, nor freeze themselves or senior officials. Finance Officials do not yet have delegated administrative permissions.
+- The Head of Finance can assign Head of State, Finance Official or Citizen to other approved accounts except another Head of Finance. Heads of State may assign Finance Official or Citizen to non-senior accounts. Neither can alter their own role, nor freeze themselves or senior officials. Finance Officials do not yet have delegated administrative permissions.
 - Ordinary citizens must be denied access to all administration RPCs, not merely hidden UI. Test rejection of insufficient balances and repeated request IDs. Action records cannot be modified through browser roles.
 - Government account search shows at most 200 accounts; action log shows the most recent 100 actions. It records stage 4 management actions, not all system events yet. Reasons must not include personal details.
 - On uncertain network responses, verify the audit log before retrying. Same-tab retries with the same request ID are deduplicated; if the resulting account status prevents the same action in the UI, the operator must reconcile the stored request rather than repeat it blindly.
 - JavaScript syntax was checked; SQL and browser behavior need live tests.
+
+## Stage 5 upgrade and testing
+Run the complete `supabase-stage5.sql` once after Stage 4. Existing account balances, roles and transfers are retained. Refresh the deployed website.
+- The public-facing title is Head of State. The internal database role key remains `president` for compatibility with existing accounts and access checks.
+- In Finance administration, open National Treasury. The starting treasury balance is zero. Issue 1,000 fictional Tables; create a department called Education; allocate 300 to it. Expect treasury T 700, department T 300.
+- Pay an approved test citizen 50 Tables from Education. Expect department T 250 remaining, T 300 allocated, T 50 spent; the citizen receives T 50 and sees it in their history. Return 100 unused Tables to treasury; expect treasury T 800 and department T 150 remaining.
+- Confirm that allocation, returns and payouts conserve the currency supply, while issuing and removing currency change supply. Insufficient funds and invalid recipients must be rejected. Test ordinary citizens, pending and frozen accounts, and replayed request IDs.
+- Only approved Heads of Finance and Heads of State can manage treasury and budgets. There are no department-level spending permissions yet. There is a 100-department limit, whole Tables only, a maximum 1 billion Tables per action, and a 1 trillion Tables limit per treasury/department balance. The history lists the latest 100 treasury actions.
+- All actions require a reason; avoid personal details. Same-tab retries of an uncertain action reuse the request ID. Check the log before repeating an action. The new JavaScript syntax passed, but SQL migrations and live browser flows still need testing.
 
 ## Security and limitations
 Database row-level security restricts profiles and finance events to their owners. All profile mutations are blocked for ordinary authenticated clients. Approval RPCs validate the caller and target server-side. Initial grants and decisions are atomic, and a unique event index prevents duplicate starter grants. Ordinary users cannot edit balances; senior officials can issue or remove Tables only through the protected Stage 4 function. An official can view pending nicknames and application dates via a restricted RPC (first 200 applications).
