@@ -5,6 +5,7 @@ const ready = Boolean(window.supabase && /^https:\/\/[a-z0-9-]+\.supabase\.co\/?
 const db = ready ? window.supabase.createClient(config.url, config.publishableKey) : null;
 let signedIn = false, currentView = 'home', revision = 0, applicationRevision = 0, historyRevision = 0;
 let pendingTransfer=null, activeUser=null, sending=false;
+let activeRole=null, governmentTarget=null, governmentBusy=false, governmentRevision=0, auditRevision=0;
 const views = [...document.querySelectorAll('[data-view]')];
 function show(page) {
   if (!views.some(v => v.id === page)) page = 'home';
@@ -32,6 +33,14 @@ function clearProfile() {
   $('account-state').textContent='—';
   $('account-role').textContent='Role: —';
   $('admin').hidden=true;
+  $('government-tools').hidden=true;
+  $('government-dialog').close();
+  $('government-form').reset();
+  $('citizen-list').replaceChildren();
+  $('audit-list').replaceChildren();
+  $('citizen-status').textContent='';
+  $('audit-status').textContent='';
+  governmentTarget=null;activeRole=null;governmentRevision++;auditRevision++;
   $('banking').hidden=true;
   $('transfer-card').hidden=true;
   $('history-list').replaceChildren();
@@ -79,6 +88,7 @@ async function syncSession(session, navigate=false) {
   $('profile-status').textContent=({pending:'Your application is awaiting approval. Banking is unavailable.',approved:'Your account is approved. Your starting balance has been issued.',frozen:'Your account is frozen. Contact a finance official.',rejected:'Your application has not been approved.'})[profile.status]||'Account access unavailable.';
   $('admin').hidden=!(profile.status==='approved'&&['head_of_finance','president','finance_official'].includes(profile.role));
   activeUser=userData.user.id;
+  activeRole=profile.role;
   if(profile.status==='approved'||profile.status==='frozen') {
     $('balance').textContent='T '+String(profile.balance);
     $('balance-description').textContent=profile.status==='frozen'?'Frozen — unavailable for spending.':'Fictional Tables. No real monetary value.';
@@ -89,7 +99,8 @@ async function syncSession(session, navigate=false) {
   }
   if(profile.status==='approved'&&['head_of_finance','president'].includes(profile.role)) {
     $('approvals').hidden=false;
-    await loadApplications();
+    $('government-tools').hidden=false;
+    await Promise.all([loadApplications(),loadGovernmentAccounts(),loadGovernmentAudit()]);
   }
 }
 async function loadHistory(){
@@ -104,9 +115,9 @@ async function loadHistory(){
     for(const item of data){
       const entry=document.createElement('div');entry.style.cssText='border-top:1px solid var(--line);padding:12px 0;display:flex;justify-content:space-between;gap:10px';
       const description=document.createElement('div'), name=document.createElement('strong'), date=document.createElement('small'),amount=document.createElement('strong');
-      name.textContent=(item.direction==='grant'?'Starting grant · ':item.direction==='sent'?'Sent to ':'Received from ')+item.counterparty;
+      name.textContent=({grant:'Starting grant · ',sent:'Sent to ',received:'Received from ',issued:'Currency issued · ',removed:'Currency removed · '})[item.direction]+item.counterparty;
       date.textContent=new Date(item.occurred_at).toLocaleString();date.className='muted';date.style.display='block';
-      amount.textContent=(item.direction==='sent'?'−':'+')+'T '+String(item.amount);amount.style.whiteSpace='nowrap';amount.style.color=item.direction==='sent'?'var(--ink)':'#176b49';
+      amount.textContent=(['sent','removed'].includes(item.direction)?'−':'+')+'T '+String(item.amount);amount.style.whiteSpace='nowrap';amount.style.color=['sent','removed'].includes(item.direction)?'var(--ink)':'#176b49';
       description.append(name,date);entry.append(description,amount);list.append(entry);
     }
   }catch{if(token===historyRevision)status.textContent='History unavailable. Check that the Stage 3 database migration was run.';}
@@ -155,6 +166,115 @@ $('confirm-send').addEventListener('click',async()=>{
   finally{sending=false;$('confirm-send').disabled=false;$('cancel-send').disabled=false;pendingTransfer=null;$('transfer-confirm').close();}
 });
 $('transfer-confirm').addEventListener('cancel',ev=>{if(sending)ev.preventDefault();else pendingTransfer=null;});
+const governmentLabels={issue:'Issue new Tables',remove:'Remove Tables',freeze:'Freeze account',unfreeze:'Unfreeze account',set_role:'Change role'};
+const roleLabels={citizen:'Citizen',finance_official:'Finance Official',president:'President',head_of_finance:'Head of Finance'};
+function seniorAccess(){return activeUser&&['head_of_finance','president'].includes(activeRole)&&!$('government-tools').hidden;}
+async function loadGovernmentAccounts(){
+  if(!seniorAccess())return;
+  const token=++governmentRevision,status=$('citizen-status'),list=$('citizen-list');
+  status.textContent='Loading citizens…';list.replaceChildren();
+  try{
+    const {data,error}=await db.rpc('finance_admin_accounts',{search_term:$('citizen-filter').value.trim()});
+    if(token!==governmentRevision)return;
+    if(error)throw error;
+    status.textContent=data.length?data.length+' account(s) shown · maximum 200':'No matching accounts.';
+    for(const row of data){
+      const card=document.createElement('article');card.className='card';
+      const name=document.createElement('h3');name.textContent=row.username;
+      const detail=document.createElement('p');detail.textContent=(roleLabels[row.role]||row.role)+' · '+row.status;
+      const balance=document.createElement('strong');balance.textContent='T '+String(row.balance);
+      card.append(name,detail,balance);
+      if(['approved','frozen'].includes(row.status)){
+        const actions=document.createElement('div');actions.className='actions';
+        const manage=document.createElement('button');manage.type='button';manage.textContent='Manage account';
+        manage.addEventListener('click',()=>openGovernmentDialog(row));
+        actions.append(manage);card.append(actions);
+      }
+      list.append(card);
+    }
+  }catch{if(token===governmentRevision)status.textContent='Citizen management unavailable. Check Stage 4 database setup.';}
+}
+async function loadGovernmentAudit(){
+  if(!seniorAccess())return;
+  const token=++auditRevision,status=$('audit-status'),list=$('audit-list');
+  status.textContent='Loading log…';list.replaceChildren();
+  try{
+    const {data,error}=await db.rpc('finance_admin_audit');
+    if(token!==auditRevision)return;
+    if(error)throw error;
+    status.textContent=data.length?'Showing latest '+data.length+' government actions.':'No government actions recorded yet.';
+    for(const row of data){
+      const item=document.createElement('article');item.style.cssText='border-top:1px solid var(--line);padding:12px 0';
+      const heading=document.createElement('strong');heading.textContent=(governmentLabels[row.action]||row.action)+' · '+row.subject+(row.amount===null?'':' · T '+row.amount)+(row.new_role?' · '+roleLabels[row.new_role]:'');
+      const details=document.createElement('p');details.style.margin='4px 0';details.textContent='Reason: '+row.reason;
+      const time=document.createElement('small');time.className='muted';time.textContent='By '+row.actor+' · '+new Date(row.occurred_at).toLocaleString();
+      item.append(heading,details,time);list.append(item);
+    }
+  }catch{if(token===auditRevision)status.textContent='Action log unavailable. Check Stage 4 database setup.';}
+}
+function setOptions(select,values,labels){
+  select.replaceChildren();
+  for(const value of values){const opt=document.createElement('option');opt.value=value;opt.textContent=labels[value]||value;select.append(opt);}
+}
+function updateGovernmentFields(){
+  const action=$('government-action').value,money=['issue','remove'].includes(action);
+  $('government-amount-wrap').hidden=!money;$('government-amount').required=money;
+  $('government-role-wrap').hidden=action!=='set_role';$('government-role').required=action==='set_role';
+}
+function openGovernmentDialog(row){
+  if(!seniorAccess()||governmentBusy)return;
+  governmentTarget=row;
+  const form=$('government-form');form.reset();feedback(form,'');
+  const allowed=['issue','remove'];
+  if(row.id!==activeUser&&!['head_of_finance','president'].includes(row.role))allowed.push(row.status==='frozen'?'unfreeze':'freeze');
+  if(row.id!==activeUser&&row.status==='approved'&&row.role!=='head_of_finance'&&!(activeRole==='president'&&row.role==='president'))allowed.push('set_role');
+  setOptions($('government-action'),allowed,governmentLabels);
+  setOptions($('government-role'),(activeRole==='head_of_finance'?['citizen','finance_official','president']:['citizen','finance_official']).filter(x=>x!==row.role),roleLabels);
+  $('government-target').textContent=row.username+' · '+roleLabels[row.role]+' · T '+row.balance;
+  updateGovernmentFields();$('government-dialog').showModal();
+}
+$('government-action').addEventListener('change',updateGovernmentFields);
+$('government-cancel').addEventListener('click',()=>{if(!governmentBusy){governmentTarget=null;$('government-dialog').close();}});
+$('government-dialog').addEventListener('cancel',ev=>{if(governmentBusy)ev.preventDefault();else governmentTarget=null;});
+$('citizen-search').addEventListener('submit',ev=>{ev.preventDefault();loadGovernmentAccounts();});
+$('reload-audit').addEventListener('click',loadGovernmentAudit);
+$('government-form').addEventListener('submit',async ev=>{
+  ev.preventDefault();
+  if(!seniorAccess()||!governmentTarget||governmentBusy)return;
+  const form=ev.currentTarget,actor=activeUser,target=governmentTarget,action=$('government-action').value;
+  const amount=['issue','remove'].includes(action)?Number($('government-amount').value):null;
+  const role=action==='set_role'?$('government-role').value:null;
+  const reason=$('government-reason').value.trim();
+  if((amount!==null&&(!Number.isSafeInteger(amount)||amount<1||amount>1000000000))||reason.length<3||reason.length>200){feedback(form,'Enter a valid amount and a reason of 3–200 characters.',true);return;}
+  const payload={target_id:target.id,action_name:action,table_amount:amount,requested_role:role,action_reason:reason};
+  const key='vatican-government:'+actor;
+  let prior=null;
+  try{prior=JSON.parse(sessionStorage.getItem(key)||'null');}catch{}
+  if(prior&&JSON.stringify(prior.payload)!==JSON.stringify(payload)){feedback(form,'An earlier action has an unconfirmed result. Retry the identical action, amount, role and reason in this tab first.',true);return;}
+  const request=prior?.id||crypto.randomUUID();
+  if(!confirm(governmentLabels[action]+' for '+target.username+(amount===null?'':' · T '+amount)+(role?' · '+roleLabels[role]:'')+'?'))return;
+  try{sessionStorage.setItem(key,JSON.stringify({id:request,payload}));}catch{feedback(form,'Browser storage unavailable. No action was sent.',true);return;}
+  governmentBusy=true;const token=revision;
+  const controls=[...form.querySelectorAll('button')];controls.forEach(b=>b.disabled=true);feedback(form,'Saving action…');
+  try{
+    const {data,error}=await db.rpc('finance_admin_action',{...payload,client_request_id:request});
+    if(error){
+      const rejected=['Not authorized','Invalid action','Invalid amount','Invalid role','Account unavailable','Request already used','Balance limit exceeded','Insufficient Tables','Protected account','Account status changed','Role unchanged'].includes(error.message);
+      if(rejected)sessionStorage.removeItem(key);
+      if(token===revision)feedback(form,rejected?error.message:'Action outcome unconfirmed. Retry the identical action in this tab.',true);
+      return;
+    }
+    if(!data)throw Error('Missing confirmation');
+    sessionStorage.removeItem(key);
+    if(activeUser!==actor)return;
+    $('government-dialog').close();
+    const {data:sessionData}=await db.auth.getSession();
+    if(activeUser!==actor)return;
+    await syncSession(sessionData.session,true);
+    if(activeUser===actor)$('citizen-status').textContent='Action saved successfully. See the government log.';
+  }catch{if(activeUser===actor)feedback(form,'Action outcome unconfirmed. Check the log and retry the identical action.',true);}
+  finally{governmentBusy=false;controls.forEach(b=>b.disabled=false);}
+});
 async function loadApplications() {
   if(!db||$('approvals').hidden)return;
   const token=++applicationRevision;
