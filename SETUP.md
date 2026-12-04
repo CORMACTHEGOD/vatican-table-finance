@@ -1,6 +1,6 @@
 # The Vatican Table — Ministry of Finance
 
-Stages 1–3: public pages, nickname/password authentication, pending citizen profiles, account approvals and one-time starting balances of 100 fictional Tables. No real money. Citizen transfers and recent transaction history are implemented in Stage 3. Full permission management, treasury and reports are not implemented yet.
+Stages 1–4: public pages, nickname/password authentication, pending citizen profiles, account approvals and one-time starting balances of 100 fictional Tables. No real money. Citizen transfers and recent transaction history are implemented in Stage 3. Stage 4 adds senior-official currency issuance/removal, freezing, role assignment and government action logs. Treasury, delegated permissions and reports are not implemented yet.
 
 ## Preview
 Use GitHub Settings → Pages → Deploy from a branch → main → / (root). The public site works without a backend; registration and login require configuration.
@@ -30,8 +30,19 @@ Run the complete `supabase-stage3.sql` file once in SQL Editor after stages 1 an
 - Transfers use whole Tables, with a maximum of 1 billion Tables per transfer. History displays the newest 100 records. Retry an unconfirmed transfer using the same nickname and amount in the same browser tab; the request ID is retained in session storage. Do not close the tab until the outcome is confirmed.
 - The new SQL and browser flows require live testing; JavaScript syntax was checked.
 
+## Stage 4 upgrade and testing
+Run the complete `supabase-stage4.sql` once after Stage 3. Existing accounts, balances and transfers are retained. Refresh the website after GitHub Pages deploys.
+- As an approved Head of Finance or President, use Finance administration → Citizen management. Search for a fictional test nickname and click Manage account.
+- Issue 20 Tables and remove 5, checking balances and the citizen's history. Every change requires a reason and appears in the private government action log. Senior officials can adjust their own balances too, with the same audit trail.
+- Freeze a test citizen and verify neither outgoing nor incoming transfers work. Unfreeze them and verify their starting 100 Tables is not granted again.
+- The Head of Finance can assign President, Finance Official or Citizen to other approved accounts except another Head of Finance. Presidents may assign Finance Official or Citizen to non-senior accounts. Neither can alter their own role, nor freeze themselves or senior officials. Finance Officials do not yet have delegated administrative permissions.
+- Ordinary citizens must be denied access to all administration RPCs, not merely hidden UI. Test rejection of insufficient balances and repeated request IDs. Action records cannot be modified through browser roles.
+- Government account search shows at most 200 accounts; action log shows the most recent 100 actions. It records stage 4 management actions, not all system events yet. Reasons must not include personal details.
+- On uncertain network responses, verify the audit log before retrying. Same-tab retries with the same request ID are deduplicated; if the resulting account status prevents the same action in the UI, the operator must reconcile the stored request rather than repeat it blindly.
+- JavaScript syntax was checked; SQL and browser behavior need live tests.
+
 ## Security and limitations
-Database row-level security restricts profiles and finance events to their owners. All profile mutations are blocked for ordinary authenticated clients. Approval RPCs validate the caller and target server-side. Initial grants and decisions are atomic, and a unique event index prevents duplicate starter grants. No user-facing balance editing is implemented. An official can view pending nicknames and application dates via a restricted RPC (first 200 applications).
+Database row-level security restricts profiles and finance events to their owners. All profile mutations are blocked for ordinary authenticated clients. Approval RPCs validate the caller and target server-side. Initial grants and decisions are atomic, and a unique event index prevents duplicate starter grants. Ordinary users cannot edit balances; senior officials can issue or remove Tables only through the protected Stage 4 function. An official can view pending nicknames and application dates via a restricted RPC (first 200 applications).
 
 The synthetic email approach requires email confirmation off, has no email-based password recovery, and has not yet been verified against a live Supabase project. Use test accounts only until secure recovery, access controls, anti-abuse protections, data retention/deletion policies and all remaining features are implemented and tested. The database owner is trusted; website users cannot edit the finance event records. The event table is an initial foundation, not a complete accounting ledger.
 
